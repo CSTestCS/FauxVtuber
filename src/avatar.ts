@@ -237,17 +237,27 @@ export class Avatar {
     }
   }
 
-  playEmote(id: string) {
+  /** Play an animation over the base. With loop=true it repeats until stopEmote(). */
+  playEmote(id: string, loop = false) {
     const clip = this.clips.get(id);
     if (!clip) return;
     const action = this.mixer.clipAction(clip);
     if (action === this.baseAction) return;
+    if (loop && action === this.emoteAction && action.isRunning()) return; // already looping
     const from = this.emoteAction ?? this.baseAction;
-    action.reset().setLoop(THREE.LoopOnce, 1);
+    action.reset();
+    if (loop) action.setLoop(THREE.LoopRepeat, Infinity);
+    else action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
     action.setEffectiveWeight(1).play();
     if (from && from !== action) from.crossFadeTo(action, 0.25, false);
     this.emoteAction = action;
+  }
+
+  /** Stop a (looping) emote and blend back to the base animation. */
+  stopEmote(id: string) {
+    const clip = this.clips.get(id);
+    if (clip && this.emoteAction === this.mixer.existingAction(clip)) this.endEmote();
   }
 
   private endEmote() {

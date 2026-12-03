@@ -24,7 +24,8 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
 - **Gamepad bindings that work in the background**. XInput is polled natively, so a controller
   still works while a game has focus. Buttons, triggers and stick directions can be bound to:
   - facial expressions (hold or toggle)
-  - emotes (play an animation once, then return)
+  - emotes and actions: play an animation once, or loop it while the button is held (for walk
+    cycles and similar), then return to the base animation
   - swapping the looping base animation
   - toggling clothing items or props
 - **Mixamo `.fbx` animations**, retargeted automatically. This works with Mixamo's own rig and with

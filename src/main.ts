@@ -247,7 +247,11 @@ function runBinding(b: Binding, pressed: boolean) {
       else setBase(b.target);
       break;
     case 'emote':
-      if (pressed) avatar?.playEmote(b.target);
+      if (b.mode === 'hold') {
+        // Loop while held (e.g. walk cycles), blend back to the base on release.
+        if (pressed) avatar?.playEmote(b.target, true);
+        else avatar?.stopEmote(b.target);
+      } else if (pressed) avatar?.playEmote(b.target);
       break;
     case 'expression':
       if (!avatar) return;
@@ -917,7 +921,7 @@ function bindingRow(b: Binding): HTMLElement {
 
   const typeSel = selectEl([
     { value: 'expression', label: 'Expression' },
-    { value: 'emote', label: 'Emote (play once)' },
+    { value: 'emote', label: 'Emote / action' },
     { value: 'base', label: 'Swap base animation' },
     { value: 'clothing', label: 'Toggle clothing' },
     { value: 'prop', label: 'Toggle prop' },
@@ -937,8 +941,10 @@ function bindingRow(b: Binding): HTMLElement {
 
   const modes: Option[] = b.type === 'base'
     ? [{ value: 'set', label: 'Set' }, { value: 'toggle', label: 'Toggle back' }]
-    : [{ value: 'hold', label: 'Hold' }, { value: 'toggle', label: 'Toggle' }];
-  const showMode = ['expression', 'clothing', 'prop', 'base'].includes(b.type);
+    : b.type === 'emote'
+      ? [{ value: 'toggle', label: 'Play once' }, { value: 'hold', label: 'Loop while held' }]
+      : [{ value: 'hold', label: 'Hold' }, { value: 'toggle', label: 'Toggle' }];
+  const showMode = ['expression', 'clothing', 'prop', 'base', 'emote'].includes(b.type);
   const modeSel = showMode
     ? selectEl(modes, b.mode === 'hold' && b.type === 'base' ? 'set' : b.mode, (v) => ((b.mode = v === 'set' ? 'hold' : (v as any)), save()))
     : null;
