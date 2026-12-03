@@ -12,7 +12,8 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
 
 - **VRoid / VRM models** (VRM 0.x and 1.0) rendered on a **transparent background**, or a solid
   chroma-key colour.
-- **Move, rotate and resize** the avatar with the mouse or sliders.
+- **Move, rotate and resize** the avatar with the mouse or sliders. You can save transforms as
+  presets (corner, centre, big and so on) and switch between them with a smooth glide.
 - **Toggle clothing items**: VRoid splits tops, bottoms, shoes, accessories, hair and so on into
   separate parts, and each one can be shown or hidden.
 - **Microphone lip sync** drives the model's built-in `aa / ih / ou / ee / oh` visemes. LPC
@@ -20,7 +21,8 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
   shape. Loudness, with a gated envelope, sets how far the mouth opens. You can optionally
   calibrate each vowel to your own voice.
 - **Gaze**: the eyes and/or head can follow the camera, the mouse cursor (anywhere on screen, even
-  while the window is unfocused) or a fixed direction you set.
+  while the window is unfocused) or a fixed direction you set. Optional ambient drift lets the eyes
+  glance around and the head wander a little.
 - **Gamepad bindings that work in the background**. XInput is polled natively, so a controller
   still works while a game has focus. Buttons, triggers and stick directions can be bound, and each
   binding can have several alternative inputs and button combos (for example `LB + A`, which fires
@@ -32,6 +34,11 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
     never cut off by looping animations.
   - swapping the looping base animation
   - toggling clothing items or props
+  - rotating the avatar (continuously while held, or in steps)
+  - switching to a saved transform, or cycling to the next or previous one
+
+  Bindings are grouped into **profiles**, so you can keep a different set for each game. Profiles
+  can be exported to and imported from `.json` files.
 - **Mixamo `.fbx` animations**, retargeted automatically. This works with Mixamo's own rig and with
   VRoid rigs (`J_Bip_*` bones) uploaded to Mixamo. `.vrma` (VRM Animation) works too. The
   "In place" option removes root motion.
@@ -54,7 +61,8 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
    while you are silent.
 5. Press **F1** (or **Ctrl+Shift+F10** from anywhere) to hide the panel. Turn on **click-through**
    in the Window tab so mouse clicks pass through the window to whatever is behind it.
-   **Ctrl+Shift+F9** turns click-through back off.
+   **Ctrl+Shift+F9** turns click-through back off. All of these hotkeys can be changed in
+   **Window → Hotkeys**.
 
 ### Mouse controls
 

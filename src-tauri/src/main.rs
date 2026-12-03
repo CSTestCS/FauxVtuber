@@ -2,43 +2,73 @@
 
 mod gamepad;
 
-use tauri::Emitter;
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+/// Registered system-wide hotkeys: shortcut id -> action name sent to the UI.
+#[derive(Default)]
+struct Hotkeys(Mutex<HashMap<u32, String>>);
+
+/// (Re)registers the global hotkeys. `bindings` maps an action name to a
+/// shortcut string such as "Ctrl+Shift+F9"; empty strings are skipped.
+/// These keep working while the overlay is click-through or unfocused.
+#[tauri::command]
+fn set_hotkeys(
+    app: AppHandle,
+    state: State<Hotkeys>,
+    bindings: HashMap<String, String>,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    gs.unregister_all().map_err(|e| e.to_string())?;
+    let mut map = state.0.lock().unwrap();
+    map.clear();
+    let mut errors = Vec::new();
+    for (action, keys) in bindings {
+        let keys = keys.trim();
+        if keys.is_empty() {
+            continue;
+        }
+        match keys.parse::<Shortcut>() {
+            Ok(sc) => match gs.register(sc) {
+                Ok(()) => {
+                    map.insert(sc.id(), action);
+                }
+                Err(e) => errors.push(format!("{keys}: {e}")),
+            },
+            Err(e) => errors.push(format!("{keys}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
 
 fn main() {
-    // System-wide hotkeys. These keep working while the overlay is click-through
-    // (and therefore cannot receive normal keyboard/mouse input).
-    let click_through = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F9);
-    let toggle_ui = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F10);
-
     tauri::Builder::default()
+        .manage(Hotkeys::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    let name = if shortcut == &click_through {
-                        "toggle-click-through"
-                    } else if shortcut == &toggle_ui {
-                        "toggle-ui"
-                    } else {
-                        return;
-                    };
-                    let _ = app.emit("hotkey", name);
+                    let action = app.state::<Hotkeys>().0.lock().unwrap().get(&shortcut.id()).cloned();
+                    if let Some(action) = action {
+                        let _ = app.emit("hotkey", action);
+                    }
                 })
                 .build(),
         )
-        .setup(move |app| {
-            // Registration can fail if another app already owns the combo;
-            // that is not fatal for the overlay.
-            let gs = app.global_shortcut();
-            let _ = gs.register(click_through);
-            let _ = gs.register(toggle_ui);
+        .setup(|app| {
             gamepad::spawn(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![gamepad::native_gamepad_available])
+        .invoke_handler(tauri::generate_handler![gamepad::native_gamepad_available, set_hotkeys])
         .run(tauri::generate_context!())
         .expect("error while running FauxVtuber");
 }

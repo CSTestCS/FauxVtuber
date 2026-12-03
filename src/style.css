@@ -284,3 +284,13 @@ kbd { background: #2a2740; border: 1px solid var(--line); border-radius: 4px; pa
 .bind-line .bind-key { flex: 1; text-align: left; }
 .bind-line select.tiny { flex: none; width: 48px; }
 .bind-line select.pad { flex: none; width: 86px; }
+.name-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}

@@ -87,6 +87,12 @@ export class Avatar {
   private headPitch = 0;
   private headBase = new Map<THREE.Object3D, THREE.Quaternion>();
 
+  // Ambient drift: small glances of the eyes and slow wandering of the head.
+  drift = false;
+  driftAmount = 0.5;
+  private driftEye = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0, next: 1 };
+  private driftHead = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0, next: 2 };
+
   // Spring bone radii are stored in absolute units by three-vrm and do not
   // follow the model's scale, so we rescale them whenever the avatar resizes.
   private springScale = 1;
@@ -344,6 +350,35 @@ export class Avatar {
     }
   }
 
+  private updateDrift(dt: number) {
+    const a = this.drift ? this.driftAmount : 0;
+    const e = this.driftEye;
+    const hd = this.driftHead;
+    e.next -= dt;
+    hd.next -= dt;
+    if (e.next <= 0) {
+      // Saccade: glance somewhere nearby, often returning to the main target.
+      const back = Math.random() < 0.35;
+      e.tYaw = back ? 0 : (Math.random() * 2 - 1) * 35 * a;
+      e.tPitch = back ? 0 : (Math.random() * 2 - 1) * 18 * a;
+      e.next = 0.6 + Math.random() * 2.8;
+    }
+    if (hd.next <= 0) {
+      hd.tYaw = (Math.random() * 2 - 1) * 18 * a;
+      hd.tPitch = (Math.random() * 2 - 1) * 8 * a;
+      hd.next = 2.5 + Math.random() * 4;
+    }
+    if (!a) {
+      e.tYaw = e.tPitch = hd.tYaw = hd.tPitch = 0;
+    }
+    const ke = 1 - Math.exp(-25 * dt); // eyes move quickly
+    const kh = 1 - Math.exp(-1.3 * dt); // head moves lazily
+    e.yaw += (e.tYaw - e.yaw) * ke;
+    e.pitch += (e.tPitch - e.pitch) * ke;
+    hd.yaw += (hd.tYaw - hd.yaw) * kh;
+    hd.pitch += (hd.tPitch - hd.pitch) * kh;
+  }
+
   /** Turns neck and head toward the gaze target, layered on top of the animation. */
   private applyHeadFollow(dt: number) {
     const h = this.vrm.humanoid;
@@ -366,10 +401,14 @@ export class Avatar {
     const flip = this.vrm.meta?.metaVersion === '0' ? -1 : 1;
     const e = new THREE.Euler();
     const q = new THREE.Quaternion();
+    const d2r = THREE.MathUtils.degToRad;
+    const totalYaw = this.headYaw + d2r(this.driftHead.yaw);
+    const totalPitch = this.headPitch + d2r(this.driftHead.pitch);
+    if (Math.abs(totalYaw) < 1e-5 && Math.abs(totalPitch) < 1e-5) return;
     for (const [node, share] of [[neck, 0.4], [head, 0.6]] as const) {
       if (!node) continue;
       this.headBase.set(node, node.quaternion.clone());
-      e.set(-this.headPitch * share * flip, this.headYaw * share, 0, 'YXZ');
+      e.set(-totalPitch * share * flip, totalYaw * share, 0, 'YXZ');
       node.quaternion.multiply(q.setFromEuler(e));
     }
   }
@@ -392,6 +431,7 @@ export class Avatar {
       this.proceduralIdle();
     }
     this.mixer.update(dt);
+    this.updateDrift(dt);
     this.applyHeadFollow(dt);
 
     // Expressions (smoothed)
@@ -415,13 +455,24 @@ export class Avatar {
     }
 
     if (vrm.lookAt) {
-      if (this.eyesFollow && this.gazeTarget) {
-        this.gazeObj.position.copy(this.gazeTarget);
+      const de = this.driftEye;
+      const headNode = h.getNormalizedBoneNode('head');
+      if (this.eyesFollow && this.gazeTarget && headNode) {
+        // Offset the target around the head by the drift glance angles.
+        const headL = this.root.worldToLocal(headNode.getWorldPosition(new THREE.Vector3()));
+        const d = this.root.worldToLocal(this.gazeTarget.clone()).sub(headL);
+        const len = d.length() || 1;
+        const d2r = THREE.MathUtils.degToRad;
+        const yaw = Math.atan2(d.x, d.z) + d2r(de.yaw);
+        const pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)) + d2r(de.pitch);
+        d.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(len);
+        this.gazeObj.position.copy(this.root.localToWorld(headL.add(d)));
         vrm.lookAt.target = this.gazeObj;
       } else {
+        // Straight ahead (plus any drift). VRMLookAt yaw/pitch are in degrees.
         vrm.lookAt.target = undefined;
-        vrm.lookAt.yaw = 0;
-        vrm.lookAt.pitch = 0;
+        vrm.lookAt.yaw = de.yaw;
+        vrm.lookAt.pitch = de.pitch;
       }
     }
 

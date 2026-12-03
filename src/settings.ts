@@ -53,7 +53,9 @@ export type ActionType =
   | 'expression' // facial expression
   | 'clothing' // toggle a clothing item
   | 'prop' // toggle a prop
-  | 'clearExpressions';
+  | 'clearExpressions'
+  | 'rotate' // rotate the avatar (target: 'left' | 'right')
+  | 'transform'; // apply a saved transform (target: preset id | 'next' | 'prev')
 
 export interface Binding {
   id: string;
@@ -113,6 +115,28 @@ export interface ViewSettings {
   autoBlink: boolean;
   idleMotion: boolean;
   showGuides: boolean;
+  drift: boolean; // ambient eye/head wandering
+  driftAmount: number; // 0..1
+  smoothTransforms: boolean; // animate between transform presets / gamepad rotation steps
+  hotkeys: Hotkeys;
+}
+
+export interface Hotkeys {
+  toggleUi: string; // global
+  clickThrough: string; // global
+  panel: string; // only while the window is focused
+}
+
+export interface TransformPreset {
+  id: string;
+  name: string;
+  transform: AvatarTransform;
+}
+
+export interface BindingProfile {
+  id: string;
+  name: string;
+  bindings: Binding[];
 }
 
 export interface Settings {
@@ -123,7 +147,10 @@ export interface Settings {
   animations: AnimMeta[];
   baseAnimId: string | null;
   props: PropMeta[];
-  bindings: Binding[];
+  bindings: Binding[]; // live bindings of the active profile
+  bindingProfiles: BindingProfile[];
+  activeProfileId: string;
+  transformPresets: TransformPreset[];
   lighting: LightSettings;
   lipsync: LipSyncSettings;
   view: ViewSettings;
@@ -151,6 +178,9 @@ const defaults = (): Settings => ({
   baseAnimId: null,
   props: [],
   bindings: [],
+  bindingProfiles: [],
+  activeProfileId: '',
+  transformPresets: [],
   lighting: defaultLighting(),
   lipsync: {
     enabled: false,
@@ -179,6 +209,10 @@ const defaults = (): Settings => ({
     autoBlink: true,
     idleMotion: true,
     showGuides: true,
+    drift: false,
+    driftAmount: 0.5,
+    smoothTransforms: true,
+    hotkeys: { toggleUi: 'Ctrl+Shift+F10', clickThrough: 'Ctrl+Shift+F9', panel: 'F1' },
   },
 });
 
@@ -203,12 +237,20 @@ export function loadSettings(): Settings {
         if (!Array.isArray(b.inputs)) b.inputs = b.button ? [[b.button]] : [];
         delete b.button;
       }
+      ensureProfile(s);
       return s;
     }
   } catch (e) {
     console.warn('Could not read settings', e);
   }
-  return defaults();
+  const d = defaults();
+  ensureProfile(d);
+  return d;
+}
+
+function ensureProfile(s: Settings) {
+  if (!s.bindingProfiles.length) s.bindingProfiles.push({ id: uid(), name: 'Default', bindings: s.bindings });
+  if (!s.bindingProfiles.some((p) => p.id === s.activeProfileId)) s.activeProfileId = s.bindingProfiles[0].id;
 }
 
 let saveTimer: number | undefined;

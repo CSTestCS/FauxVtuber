@@ -17,7 +17,16 @@ import { h, section, row, slider, color, check, select, selectEl, button, pickFi
 // ===================================================================== state
 
 const S = loadSettings();
-const save = () => saveSettings(S);
+const save = () => {
+  // The live binding list always belongs to the active profile.
+  const prof = S.bindingProfiles.find((p) => p.id === S.activeProfileId);
+  if (prof) prof.bindings = S.bindings;
+  saveSettings(S);
+};
+{
+  const prof = S.bindingProfiles.find((p) => p.id === S.activeProfileId);
+  if (prof) S.bindings = prof.bindings;
+}
 
 const stage = new Stage(document.getElementById('view') as HTMLCanvasElement);
 const lipsync = new LipSync(() => S.lipsync);
@@ -40,12 +49,65 @@ const ATTACH_BONES: VRMHumanBoneName[] = [
 
 // ===================================================================== avatar
 
-function applyAvatarTransform() {
+// The transform actually shown; it eases toward S.avatar for gamepad-driven
+// changes (preset switches, rotation) and snaps for mouse/slider edits.
+const shown = { ...S.avatar };
+
+function applyShown() {
   if (!avatar) return;
+  avatar.root.position.set(shown.x, shown.y, shown.z);
+  avatar.root.rotation.set(0, THREE.MathUtils.degToRad(shown.rotY), 0);
+  avatar.root.scale.setScalar(shown.scale);
+}
+
+/** Apply S.avatar immediately (mouse, sliders, loading). */
+function applyAvatarTransform() {
+  Object.assign(shown, S.avatar);
+  applyShown();
+}
+
+function easeAvatarTransform(dt: number) {
   const t = S.avatar;
-  avatar.root.position.set(t.x, t.y, t.z);
-  avatar.root.rotation.set(0, THREE.MathUtils.degToRad(t.rotY), 0);
-  avatar.root.scale.setScalar(t.scale);
+  // Keep rotation in -180..180 without visible jumps.
+  if (t.rotY > 180 || t.rotY < -180) {
+    const wrap = Math.round(t.rotY / 360) * 360;
+    t.rotY -= wrap;
+    shown.rotY -= wrap;
+  }
+  const k = S.view.smoothTransforms ? 1 - Math.exp(-8 * dt) : 1;
+  let moved = false;
+  for (const key of ['x', 'y', 'z', 'rotY', 'scale'] as const) {
+    const d = t[key] - shown[key];
+    if (Math.abs(d) > 1e-5) {
+      shown[key] += d * k;
+      moved = true;
+    } else shown[key] = t[key];
+  }
+  if (moved) applyShown();
+}
+
+// ---------------------------------------------------------------- transform presets
+
+let lastPresetId: string | null = null;
+
+function applyPreset(id: string) {
+  const p = S.transformPresets.find((x) => x.id === id);
+  if (!p) return;
+  lastPresetId = id;
+  const cur = S.avatar.rotY;
+  // Turn the short way round.
+  const rot = cur + ((((p.transform.rotY - cur) % 360) + 540) % 360) - 180;
+  Object.assign(S.avatar, p.transform, { rotY: rot });
+  save();
+  if (activeTab === 'avatar') renderTabDebounced();
+}
+
+function cyclePreset(dir: 1 | -1) {
+  const list = S.transformPresets;
+  if (!list.length) return;
+  const i = list.findIndex((x) => x.id === lastPresetId);
+  const next = list[(i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length)];
+  applyPreset(next.id);
 }
 
 function applyAvatarOptions() {
@@ -55,6 +117,8 @@ function applyAvatarOptions() {
   avatar.eyesFollow = S.view.eyesFollow;
   avatar.headFollow = S.view.headFollow;
   avatar.headAmount = S.view.headAmount;
+  avatar.drift = S.view.drift;
+  avatar.driftAmount = S.view.driftAmount;
 }
 
 async function loadModel(id: string) {
@@ -243,6 +307,18 @@ const bindingSatisfied = (b: Binding) => b.inputs.some((c) => comboHeld(c, b.pad
 const usesGrace = (b: Binding) =>
   b.mode === 'hold' && ['expression', 'emote', 'clothing', 'prop'].includes(b.type);
 
+// Continuous rotation from held "rotate" bindings: binding id -> degrees/second.
+const rotating = new Map<string, number>();
+
+/** Release everything currently held (used when switching binding profiles). */
+function releaseAllBindings() {
+  for (const t of releaseTimers.values()) clearTimeout(t);
+  releaseTimers.clear();
+  for (const b of S.bindings) if (bindingActive.get(b.id)) runBinding(b, false);
+  bindingActive.clear();
+  rotating.clear();
+}
+
 function onPad(button: string, pad: number, pressed: boolean) {
   const set = heldButtons.get(pad) ?? new Set<string>();
   heldButtons.set(pad, set);
@@ -335,6 +411,23 @@ function runBinding(b: Binding, pressed: boolean) {
     case 'clearExpressions':
       if (pressed) avatar?.clearExpressions();
       break;
+    case 'rotate': {
+      const sign = b.target === 'left' ? -1 : 1;
+      if (b.mode === 'hold') {
+        if (pressed) rotating.set(b.id, sign * b.weight);
+        else rotating.delete(b.id);
+      } else if (pressed) {
+        S.avatar.rotY += sign * b.weight;
+        save();
+      }
+      return;
+    }
+    case 'transform':
+      if (!pressed) return;
+      if (b.target === 'next') cyclePreset(1);
+      else if (b.target === 'prev') cyclePreset(-1);
+      else applyPreset(b.target);
+      return;
   }
   if (activeTab === 'avatar' || activeTab === 'props') renderTab();
 }
@@ -552,6 +645,7 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
         })),
         h('p', { class: 'hint' }, 'Mouse: drag to move · right-drag (or Shift-drag) to rotate · wheel to resize · Ctrl+wheel for depth.'),
       ),
+      presetSection(),
       section(
         'Behaviour',
       ),
@@ -569,6 +663,8 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
         S.view.gazeMode !== 'forward' && check('Head follows', S.view.headFollow, (v) => ((S.view.headFollow = v), applyAvatarOptions(), save())),
         S.view.gazeMode !== 'forward' && S.view.headFollow && slider('Head amount', S.view.headAmount, 0, 1, 0.05, (v) => ((S.view.headAmount = v), applyAvatarOptions(), save())),
         S.view.gazeMode === 'mouse' && h('p', { class: 'hint' }, 'Tracks the mouse anywhere on your screen, even while another window is focused.'),
+        check('Ambient drift (eyes and head wander a little)', S.view.drift, (v) => ((S.view.drift = v), applyAvatarOptions(), save(), renderTab())),
+        S.view.drift && slider('Drift amount', S.view.driftAmount, 0.1, 1, 0.05, (v) => ((S.view.driftAmount = v), applyAvatarOptions(), save())),
       ),
       section(
         'Behaviour',
@@ -684,6 +780,7 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
       ),
     );
 
+    out.push(profileSection());
     const bindings = section('Bindings');
     for (const b of S.bindings) bindings.append(bindingRow(b));
     bindings.append(
@@ -896,7 +993,7 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
         }),
         check('Show floor grid while panel is open', v.showGuides, (x) => ((v.showGuides = x), updView())),
         h('div', { class: 'btns' },
-          button('Click-through mode', () => setClickThrough(true), '', 'Mouse clicks pass through the window. Press Ctrl+Shift+F9 to turn off.'),
+          button('Click-through mode', () => setClickThrough(true), '', `Mouse clicks pass through the window. Press ${S.view.hotkeys.clickThrough || 'the click-through hotkey'} to turn off.`),
           button('Hide panel', () => setUiVisible(false)),
         ),
         h('p', { class: 'hint' }, 'In OBS add a "Window Capture" (or "Game Capture" with "Allow Transparency") of FauxVtuber. If transparency is not supported by your capture method, use a solid colour background and a Chroma Key filter.'),
@@ -909,11 +1006,10 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
       ),
       section(
         'Hotkeys',
-        h('div', { class: 'keys' },
-          h('kbd', {}, 'F1'), h('span', {}, 'Show / hide this panel (window focused)'),
-          h('kbd', {}, 'Ctrl+Shift+F10'), h('span', {}, 'Show / hide panel (global)'),
-          h('kbd', {}, 'Ctrl+Shift+F9'), h('span', {}, 'Toggle click-through (global)'),
-        ),
+        hotkeyRow('Show / hide panel', 'toggleUi', 'Global: works even when another window is focused'),
+        hotkeyRow('Click-through', 'clickThrough', 'Global: works even when another window is focused'),
+        hotkeyRow('Panel (focused)', 'panel', 'Only while this window is focused'),
+        h('p', { class: 'hint' }, 'Click a hotkey, then press the new key combination. Esc cancels, Backspace clears. Global hotkeys need at least one of Ctrl / Alt / Shift / Win unless you use a function key.'),
       ),
       section(
         'Reset',
@@ -954,6 +1050,14 @@ function targetsFor(type: ActionType): Option[] {
       return (avatar?.meshes ?? []).map((m) => ({ value: m.key, label: `${m.category}: ${m.label}` }));
     case 'prop':
       return S.props.map((p) => ({ value: p.id, label: p.name }));
+    case 'rotate':
+      return [{ value: 'left', label: 'Turn toward screen left' }, { value: 'right', label: 'Turn toward screen right' }];
+    case 'transform':
+      return [
+        { value: 'next', label: 'Next saved transform' },
+        { value: 'prev', label: 'Previous saved transform' },
+        ...S.transformPresets.map((p) => ({ value: p.id, label: p.name })),
+      ];
     default:
       return [];
   }
@@ -1011,10 +1115,13 @@ function bindingRow(b: Binding): HTMLElement {
     { value: 'clothing', label: 'Toggle clothing' },
     { value: 'prop', label: 'Toggle prop' },
     { value: 'clearExpressions', label: 'Clear expressions' },
+    { value: 'rotate', label: 'Rotate avatar' },
+    { value: 'transform', label: 'Switch transform' },
   ], b.type, (v) => {
     b.type = v as ActionType;
     b.target = targetsFor(b.type)[0]?.value ?? '';
-    b.mode = b.type === 'expression' ? 'hold' : 'toggle';
+    b.mode = b.type === 'expression' || b.type === 'rotate' ? 'hold' : 'toggle';
+    b.weight = b.type === 'rotate' ? 90 : 1;
     save();
     renderTab();
   });
@@ -1028,10 +1135,17 @@ function bindingRow(b: Binding): HTMLElement {
     ? [{ value: 'set', label: 'Set' }, { value: 'toggle', label: 'Toggle back' }]
     : b.type === 'emote'
       ? [{ value: 'toggle', label: 'Play once' }, { value: 'hold', label: 'Loop while held' }]
+      : b.type === 'rotate'
+        ? [{ value: 'hold', label: 'Turn while held' }, { value: 'toggle', label: 'Step per press' }]
       : [{ value: 'hold', label: 'Hold' }, { value: 'toggle', label: 'Toggle' }];
-  const showMode = ['expression', 'clothing', 'prop', 'base', 'emote'].includes(b.type);
+  const showMode = ['expression', 'clothing', 'prop', 'base', 'emote', 'rotate'].includes(b.type);
   const modeSel = showMode
-    ? selectEl(modes, b.mode === 'hold' && b.type === 'base' ? 'set' : b.mode, (v) => ((b.mode = v === 'set' ? 'hold' : (v as any)), save()))
+    ? selectEl(modes, b.mode === 'hold' && b.type === 'base' ? 'set' : b.mode, (v) => {
+      b.mode = v === 'set' ? 'hold' : (v as any);
+      if (b.type === 'rotate') b.weight = b.mode === 'hold' ? 90 : 45;
+      save();
+      if (b.type === 'rotate') renderTab();
+    })
     : null;
 
   return h('div', { class: 'binding' },
@@ -1052,6 +1166,8 @@ function bindingRow(b: Binding): HTMLElement {
       }, 'small danger')),
     h('div', { class: 'bind-line' }, typeSel, targetSel, modeSel),
     b.type === 'expression' ? slider('Strength', b.weight, 0.1, 1, 0.05, (v) => ((b.weight = v), save())) : null,
+    b.type === 'rotate' && b.mode === 'hold' ? slider('Speed (°/s)', b.weight, 10, 360, 5, (v) => ((b.weight = v), save())) : null,
+    b.type === 'rotate' && b.mode !== 'hold' ? slider('Step (°)', b.weight, 5, 180, 5, (v) => ((b.weight = v), save())) : null,
   );
 }
 
@@ -1150,13 +1266,197 @@ function materialSection(): HTMLElement {
   return sec;
 }
 
+// ---------------------------------------------------------------- transform presets UI
+
+function presetSection(): HTMLElement {
+  const sec = section('Saved transforms');
+  for (const p of S.transformPresets) {
+    const name = h('input', { type: 'text', value: p.name, class: 'name-input' });
+    name.addEventListener('change', () => {
+      p.name = name.value.trim() || p.name;
+      save();
+    });
+    sec.append(h('div', { class: 'bind-line' },
+      name,
+      button('Apply', () => applyPreset(p.id), 'small'),
+      button('Update', () => {
+        p.transform = { ...S.avatar };
+        save();
+        toast(`Updated "${p.name}" to the current transform`);
+      }, 'small', 'Overwrite with the current transform'),
+      button('✕', () => {
+        S.transformPresets = S.transformPresets.filter((x) => x.id !== p.id);
+        S.bindings = S.bindings.filter((b) => !(b.type === 'transform' && b.target === p.id));
+        save();
+        renderTab();
+      }, 'small danger', 'Delete'),
+    ));
+  }
+  sec.append(
+    h('div', { class: 'btns' }, button('+ Save current transform', () => {
+      const p = { id: uid(), name: `Transform ${S.transformPresets.length + 1}`, transform: { ...S.avatar } };
+      S.transformPresets.push(p);
+      lastPresetId = p.id;
+      save();
+      renderTab();
+    }, 'primary')),
+    check('Smooth transitions for gamepad rotation / transform switching', S.view.smoothTransforms, (v) => ((S.view.smoothTransforms = v), save())),
+    h('p', { class: 'hint' }, 'Save positions (e.g. "corner", "centre", "big") and switch between them from the Gamepad tab with the "Switch transform" action.'),
+  );
+  return sec;
+}
+
+// ---------------------------------------------------------------- binding profiles UI
+
+function switchProfile(id: string) {
+  const prof = S.bindingProfiles.find((p) => p.id === id);
+  if (!prof || id === S.activeProfileId) return;
+  releaseAllBindings();
+  save(); // stores the outgoing profile
+  S.activeProfileId = id;
+  S.bindings = prof.bindings;
+  capture = null;
+  save();
+  renderTab();
+  toast(`Bindings: ${prof.name}`);
+}
+
+function addProfile(name: string, bindings: Binding[]) {
+  const prof = { id: uid(), name, bindings };
+  S.bindingProfiles.push(prof);
+  switchProfile(prof.id);
+}
+
+function profileSection(): HTMLElement {
+  const active = S.bindingProfiles.find((p) => p.id === S.activeProfileId)!;
+  const clone = (b: Binding[]) => JSON.parse(JSON.stringify(b)).map((x: Binding) => ({ ...x, id: uid() })) as Binding[];
+  return section('Binding profile',
+    select('Profile', S.bindingProfiles.map((p) => ({ value: p.id, label: p.name })), S.activeProfileId, switchProfile),
+    h('div', { class: 'btns' },
+      button('New', () => {
+        const name = prompt('Name for the new binding profile (e.g. a game):', 'New profile');
+        if (name) addProfile(name.trim(), []);
+      }, 'small'),
+      button('Duplicate', () => addProfile(`${active.name} copy`, clone(S.bindings)), 'small'),
+      button('Rename', () => {
+        const name = prompt('Rename profile:', active.name);
+        if (name) {
+          active.name = name.trim() || active.name;
+          save();
+          renderTab();
+        }
+      }, 'small'),
+      button('Delete', () => {
+        if (S.bindingProfiles.length < 2) return toast('You need at least one profile', true);
+        if (!confirm(`Delete the binding profile "${active.name}"?`)) return;
+        const rest = S.bindingProfiles.filter((p) => p.id !== active.id);
+        releaseAllBindings();
+        S.bindingProfiles = rest;
+        S.activeProfileId = rest[0].id;
+        S.bindings = rest[0].bindings;
+        save();
+        renderTab();
+      }, 'small danger'),
+    ),
+    h('div', { class: 'btns' },
+      button('Export…', () => {
+        const data = JSON.stringify({ fauxvtuberBindings: 1, name: active.name, bindings: S.bindings }, null, 2);
+        const a = h('a', { href: URL.createObjectURL(new Blob([data], { type: 'application/json' })), download: `${active.name.replace(/[^\w -]+/g, '_')}.bindings.json` });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }, 'small', 'Save this profile to a .json file'),
+      button('Import…', async () => {
+        const [f] = await pickFiles('.json', false);
+        if (!f) return;
+        try {
+          const data = JSON.parse(await f.text());
+          if (!Array.isArray(data.bindings)) throw new Error('not a FauxVtuber bindings file');
+          const bindings = (data.bindings as Binding[]).map((b) => ({ ...b, id: uid(), inputs: Array.isArray(b.inputs) ? b.inputs : b.button ? [[b.button]] : [] }));
+          addProfile(String(data.name ?? f.name.replace(/\.bindings\.json$|\.json$/i, '')), bindings);
+        } catch (e) {
+          toast(`Could not import: ${(e as Error).message}`, true);
+        }
+      }, 'small', 'Load a profile from a .json file'),
+    ),
+    h('p', { class: 'hint' }, 'Keep a separate set of bindings for each game and switch here. Profiles are saved automatically; Export/Import lets you back them up or share them.'),
+  );
+}
+
+// ---------------------------------------------------------------- hotkeys
+
+type HotkeyName = keyof typeof S.view.hotkeys;
+let hotkeyCapture: HotkeyName | null = null;
+
+/** "Ctrl+Shift+F9" style string from a key event (null for lone modifiers). */
+function comboFromEvent(e: KeyboardEvent): string | null {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'OS'].includes(e.key)) return null;
+  const key = e.code.replace(/^Key/, '').replace(/^Digit/, '');
+  const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
+  return [...mods, key].join('+');
+}
+
+async function applyHotkeys() {
+  const hk = S.view.hotkeys;
+  document.getElementById('footer-hint')!.textContent = hk.panel ? `${hk.panel} hides this panel` : '';
+  if (!isTauri()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_hotkeys', { bindings: { 'toggle-ui': hk.toggleUi, 'toggle-click-through': hk.clickThrough } });
+  } catch (e) {
+    toast(`Hotkey problem: ${e}`, true);
+  }
+}
+
+function hotkeyRow(label: string, key: HotkeyName, title: string): HTMLElement {
+  const capturing = hotkeyCapture === key;
+  const value = S.view.hotkeys[key];
+  const btn = h('button', {
+    class: capturing ? 'bind-key capturing' : 'bind-key',
+    title,
+    onclick: () => {
+      hotkeyCapture = capturing ? null : key;
+      renderTab();
+    },
+  }, capturing ? 'Press keys…' : value || 'None');
+  return row(label, btn);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!hotkeyCapture) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const key = hotkeyCapture;
+  if (e.key === 'Escape') {
+    hotkeyCapture = null;
+  } else if (e.key === 'Backspace' || e.key === 'Delete') {
+    S.view.hotkeys[key] = '';
+    hotkeyCapture = null;
+  } else {
+    const combo = comboFromEvent(e);
+    if (!combo) return; // wait for a non-modifier key
+    const others = (Object.keys(S.view.hotkeys) as HotkeyName[]).filter((k) => k !== key);
+    if (others.some((k) => S.view.hotkeys[k] === combo)) {
+      toast(`${combo} is already used by another hotkey`, true);
+      return;
+    }
+    S.view.hotkeys[key] = combo;
+    hotkeyCapture = null;
+  }
+  save();
+  applyHotkeys();
+  renderTab();
+}, true);
+
 // ===================================================================== window / UI chrome
 
 function setUiVisible(v: boolean) {
   uiVisible = v;
   document.body.classList.toggle('ui-hidden', !v);
   stage.guides.visible = v && S.view.showGuides;
-  if (!v) toast('Panel hidden — press F1 or Ctrl+Shift+F10 to show it');
+  if (!v) {
+    const keys = [S.view.hotkeys.panel, S.view.hotkeys.toggleUi].filter(Boolean).join(' or ');
+    toast(keys ? `Panel hidden — press ${keys} to show it` : 'Panel hidden — hover the top-right corner to show it');
+  }
 }
 
 function setClickThrough(v: boolean) {
@@ -1164,7 +1464,9 @@ function setClickThrough(v: boolean) {
   windowApi.setClickThrough(v);
   if (v) {
     setUiVisible(false);
-    toast('Click-through ON — press Ctrl+Shift+F9 to turn off');
+    toast(S.view.hotkeys.clickThrough
+      ? `Click-through ON — press ${S.view.hotkeys.clickThrough} to turn off`
+      : 'Click-through ON — set a click-through hotkey in the Window tab to turn it off');
   } else toast('Click-through OFF');
 }
 
@@ -1192,7 +1494,8 @@ document.getElementById('titlebar')!.addEventListener('mousedown', (e) => {
 });
 document.getElementById('reopen')!.addEventListener('click', () => setUiVisible(true));
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'F1') {
+  if (hotkeyCapture) return;
+  if (S.view.hotkeys.panel && comboFromEvent(e) === S.view.hotkeys.panel) {
     e.preventDefault();
     setUiVisible(!uiVisible);
   }
@@ -1238,6 +1541,11 @@ function frame(time?: number) {
   timer.update(time);
   const dt = Math.min(timer.getDelta(), 0.1);
   pads.poll();
+  if (rotating.size) {
+    for (const v of rotating.values()) S.avatar.rotY += v * dt;
+    save();
+  }
+  easeAvatarTransform(dt);
   if (S.view.gazeMode === 'mouse') pollCursor();
   lipsync.update(dt);
   if (avatar) {
@@ -1277,6 +1585,7 @@ async function boot() {
   stage.applyView(S.view);
   stage.applyLighting(S.lighting);
   if (S.view.alwaysOnTop) windowApi.setAlwaysOnTop(true);
+  applyHotkeys();
 
   pads.on(onPad);
   pads.onConnectionChange = () => activeTab === 'gamepad' && renderTab();
