@@ -280,3 +280,7 @@ kbd { background: #2a2740; border: 1px solid var(--line); border-radius: 4px; pa
 
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.15); border-radius: 4px; }
+.bind-line .or { width: 18px; flex: none; color: var(--muted); font-size: 11px; text-align: right; }
+.bind-line .bind-key { flex: 1; text-align: left; }
+.bind-line select.tiny { flex: none; width: 48px; }
+.bind-line select.pad { flex: none; width: 86px; }

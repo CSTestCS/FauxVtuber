@@ -57,7 +57,13 @@ export type ActionType =
 
 export interface Binding {
   id: string;
-  button: string;
+  /**
+   * Alternative inputs: the binding is active while ANY entry is satisfied.
+   * Each entry is a combo whose buttons must ALL be held at the same time.
+   */
+  inputs: string[][];
+  /** @deprecated single-button bindings from older versions */
+  button?: string;
   pad: number; // -1 = any controller
   type: ActionType;
   target: string; // anim id / expression name / mesh key / prop id
@@ -191,7 +197,14 @@ function merge<T>(base: T, saved: any): T {
 export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return merge(defaults(), JSON.parse(raw));
+    if (raw) {
+      const s = merge(defaults(), JSON.parse(raw));
+      for (const b of s.bindings) {
+        if (!Array.isArray(b.inputs)) b.inputs = b.button ? [[b.button]] : [];
+        delete b.button;
+      }
+      return s;
+    }
   } catch (e) {
     console.warn('Could not read settings', e);
   }

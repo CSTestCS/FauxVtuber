@@ -22,10 +22,14 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
 - **Gaze**: the eyes and/or head can follow the camera, the mouse cursor (anywhere on screen, even
   while the window is unfocused) or a fixed direction you set.
 - **Gamepad bindings that work in the background**. XInput is polled natively, so a controller
-  still works while a game has focus. Buttons, triggers and stick directions can be bound to:
+  still works while a game has focus. Buttons, triggers and stick directions can be bound, and each
+  binding can have several alternative inputs and button combos (for example `LB + A`, which fires
+  only while both are held). Sliding between alternatives, such as rolling a stick around, doesn't
+  interrupt a held action. Bindings can trigger:
   - facial expressions (hold or toggle)
   - emotes and actions: play an animation once, or loop it while the button is held (for walk
-    cycles and similar), then return to the base animation
+    cycles and similar), then return to the base animation. Play-once emotes take priority and are
+    never cut off by looping animations.
   - swapping the looping base animation
   - toggling clothing items or props
 - **Mixamo `.fbx` animations**, retargeted automatically. This works with Mixamo's own rig and with

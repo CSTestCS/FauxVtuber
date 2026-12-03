@@ -29,7 +29,7 @@ let dragTarget: string = 'avatar'; // 'avatar' or a prop id
 let uiVisible = true;
 let clickThrough = false;
 let lastInput = '';
-let capturingBinding: string | null = null;
+let capture: { id: string; index: number; buttons: Set<string>; down: Set<string> } | null = null;
 let previousBase: string | null = null;
 
 const ATTACH_BONES: VRMHumanBoneName[] = [
@@ -65,7 +65,7 @@ async function loadModel(id: string) {
   avatar = next;
   modelName = file.name;
   stage.scene.add(avatar.root);
-  if (import.meta.env.DEV) Object.assign(window as any, { __avatar: avatar, __onPad: onPad, __lipsync: lipsync });
+  if (import.meta.env.DEV) Object.assign(window as any, { __avatar: avatar, __onPad: onPad, __lipsync: lipsync, __S: S, __renderTab: renderTab });
   applyAvatarTransform();
   applyAvatarOptions();
 
@@ -220,23 +220,87 @@ function setClothing(key: string, visible: boolean) {
 
 // ===================================================================== gamepad bindings
 
+// Buttons currently held, per controller.
+const heldButtons = new Map<number, Set<string>>();
+// Whether each binding is currently considered active.
+const bindingActive = new Map<string, boolean>();
+const releaseTimers = new Map<string, number>();
+// How long a "hold" binding stays active after its last input lets go. This
+// lets you slide between alternative inputs (e.g. rolling a stick from Up to
+// Right) without the held behaviour stopping and restarting.
+const RELEASE_GRACE_MS = 150;
+
+function comboHeld(combo: string[], padFilter: number): boolean {
+  if (!combo.length) return false;
+  for (const [pad, set] of heldButtons) {
+    if (padFilter >= 0 && pad !== padFilter) continue;
+    if (combo.every((btn) => set.has(btn))) return true;
+  }
+  return false;
+}
+
+const bindingSatisfied = (b: Binding) => b.inputs.some((c) => comboHeld(c, b.pad));
+const usesGrace = (b: Binding) =>
+  b.mode === 'hold' && ['expression', 'emote', 'clothing', 'prop'].includes(b.type);
+
 function onPad(button: string, pad: number, pressed: boolean) {
-  if (pressed) lastInput = `Pad ${pad + 1}: ${button}`;
-  if (capturingBinding) {
-    if (!pressed) return;
-    const b = S.bindings.find((b) => b.id === capturingBinding);
-    capturingBinding = null;
-    if (b) {
-      b.button = button;
+  const set = heldButtons.get(pad) ?? new Set<string>();
+  heldButtons.set(pad, set);
+  if (pressed) {
+    set.add(button);
+    lastInput = `Pad ${pad + 1}: ${[...set].join(' + ')}`;
+  } else set.delete(button);
+
+  if (capture) {
+    // Record every button pressed until all of them are released, so combos
+    // can be captured by pressing them together.
+    if (pressed) {
+      capture.buttons.add(button);
+      capture.down.add(button);
+    } else capture.down.delete(button);
+    if (capture.down.size === 0 && capture.buttons.size) {
+      const b = S.bindings.find((x) => x.id === capture!.id);
+      if (b) b.inputs[capture.index] = sortCombo([...capture.buttons]);
+      capture = null;
       save();
-    }
-    renderTab();
+      renderTab();
+    } else if (activeTab === 'gamepad') renderTabDebounced();
     return;
   }
+  evaluateBindings();
+}
+
+function evaluateBindings() {
   for (const b of S.bindings) {
-    if (b.button !== button || (b.pad >= 0 && b.pad !== pad)) continue;
-    runBinding(b, pressed);
+    const active = bindingSatisfied(b);
+    const was = bindingActive.get(b.id) ?? false;
+    if (active) {
+      const t = releaseTimers.get(b.id);
+      if (t != null) {
+        clearTimeout(t);
+        releaseTimers.delete(b.id);
+      }
+      if (!was) {
+        bindingActive.set(b.id, true);
+        runBinding(b, true);
+      }
+    } else if (was && !releaseTimers.has(b.id)) {
+      const release = () => {
+        releaseTimers.delete(b.id);
+        if (bindingSatisfied(b)) return;
+        bindingActive.set(b.id, false);
+        runBinding(b, false);
+      };
+      if (usesGrace(b)) releaseTimers.set(b.id, window.setTimeout(release, RELEASE_GRACE_MS));
+      else release();
+    }
   }
+}
+
+const BUTTON_ORDER = ['LB', 'RB', 'LT', 'RT', 'Back', 'Start'];
+function sortCombo(c: string[]): string[] {
+  const rank = (x: string) => (BUTTON_ORDER.includes(x) ? BUTTON_ORDER.indexOf(x) : 100);
+  return c.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 function runBinding(b: Binding, pressed: boolean) {
@@ -625,14 +689,14 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
     bindings.append(
       h('div', { class: 'btns' },
         button('+ Add binding', () => {
-          const b: Binding = { id: uid(), button: '', pad: -1, type: 'expression', target: avatar?.expressionNames[0] ?? 'happy', mode: 'hold', weight: 1 };
+          const b: Binding = { id: uid(), inputs: [[]], pad: -1, type: 'expression', target: avatar?.expressionNames[0] ?? 'happy', mode: 'hold', weight: 1 };
           S.bindings.push(b);
-          capturingBinding = b.id;
+          capture = { id: b.id, index: 0, buttons: new Set(), down: new Set() };
           save();
           renderTab();
         }, 'primary'),
       ),
-      h('p', { class: 'hint' }, 'Click a button label, then press a controller button (triggers and stick directions work too). "Hold" applies only while held; "Toggle" flips on each press.'),
+      h('p', { class: 'hint' }, 'Click an input, then press a button (triggers and stick directions work too). Press several buttons together to record a combo, which only fires while all of them are held. Add alternative inputs to trigger the same action from different buttons; sliding between them (for example rolling a stick around) keeps a held action going without restarting it.'),
     );
     out.push(bindings);
     return out;
@@ -896,28 +960,49 @@ function targetsFor(type: ActionType): Option[] {
 }
 
 function bindingRow(b: Binding): HTMLElement {
-  const capture = capturingBinding === b.id;
-  const btn = h('button', {
-    class: capture ? 'bind-key capturing' : 'bind-key',
-    title: 'Click, then press a controller button',
-    onclick: () => {
-      capturingBinding = capture ? null : b.id;
-      renderTab();
-    },
-  }, capture ? 'Press…' : b.button || 'Unset');
-  const manual = selectEl(
-    [{ value: '', label: '…' }, ...BUTTON_NAMES.map((n) => ({ value: n, label: n }))],
-    '',
-    (v) => {
-      if (!v) return;
-      b.button = v;
-      capturingBinding = null;
-      save();
-      renderTab();
-    },
+  const inputRows = b.inputs.map((combo, index) => {
+    const capturing = capture?.id === b.id && capture.index === index;
+    const label = capturing
+      ? capture!.buttons.size ? [...capture!.buttons].join(' + ') + ' …' : 'Press…'
+      : combo.length ? combo.join(' + ') : 'Unset';
+    const key = h('button', {
+      class: capturing ? 'bind-key capturing' : 'bind-key',
+      title: 'Click, then press a button — or several together for a combo',
+      onclick: () => {
+        capture = capturing ? null : { id: b.id, index, buttons: new Set(), down: new Set() };
+        renderTab();
+      },
+    }, label);
+    const add = selectEl(
+      [{ value: '', label: '+' }, ...BUTTON_NAMES.filter((n) => !combo.includes(n)).map((n) => ({ value: n, label: n }))],
+      '',
+      (v) => {
+        if (!v) return;
+        b.inputs[index] = sortCombo([...combo, v]);
+        capture = null;
+        save();
+        renderTab();
+      },
+    );
+    add.title = 'Add a button to this combo (all buttons must be held together)';
+    add.classList.add('tiny');
+    return h('div', { class: 'bind-line' },
+      h('span', { class: 'or' }, index ? 'or' : ''),
+      key, add,
+      button('✕', () => {
+        b.inputs.splice(index, 1);
+        if (capture?.id === b.id) capture = null;
+        save();
+        renderTab();
+      }, 'small', 'Remove this input'));
+  });
+
+  const padSel = selectEl(
+    [{ value: '-1', label: 'Any pad' }, ...[0, 1, 2, 3].map((i) => ({ value: String(i), label: `Pad ${i + 1}` }))],
+    String(b.pad),
+    (v) => ((b.pad = parseInt(v)), save()),
   );
-  manual.title = 'Or pick the button from a list';
-  manual.classList.add('tiny');
+  padSel.classList.add('pad');
 
   const typeSel = selectEl([
     { value: 'expression', label: 'Expression' },
@@ -949,16 +1034,18 @@ function bindingRow(b: Binding): HTMLElement {
     ? selectEl(modes, b.mode === 'hold' && b.type === 'base' ? 'set' : b.mode, (v) => ((b.mode = v === 'set' ? 'hold' : (v as any)), save()))
     : null;
 
-  const padSel = selectEl(
-    [{ value: '-1', label: 'Any pad' }, ...[0, 1, 2, 3].map((i) => ({ value: String(i), label: `Pad ${i + 1}` }))],
-    String(b.pad),
-    (v) => ((b.pad = parseInt(v)), save()),
-  );
-  padSel.classList.add('tiny');
-
   return h('div', { class: 'binding' },
-    h('div', { class: 'bind-line' }, btn, manual, padSel,
-      button('✕', () => {
+    ...inputRows,
+    h('div', { class: 'bind-line' },
+      button('+ Alternative input', () => {
+        b.inputs.push([]);
+        capture = { id: b.id, index: b.inputs.length - 1, buttons: new Set(), down: new Set() };
+        save();
+        renderTab();
+      }, 'small', 'Any of the inputs will trigger this binding'),
+      h('span', { style: 'flex:1' }),
+      padSel,
+      button('Delete', () => {
         S.bindings = S.bindings.filter((x) => x.id !== b.id);
         save();
         renderTab();

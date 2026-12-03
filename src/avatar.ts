@@ -63,8 +63,10 @@ export class Avatar {
 
   private clips = new Map<string, THREE.AnimationClip>();
   private baseId: string | null = null;
-  private baseAction: THREE.AnimationAction | null = null;
-  private emoteAction: THREE.AnimationAction | null = null;
+  private playing: THREE.AnimationAction | null = null;
+  private heldLoops: string[] = [];
+  private onceId: string | null = null;
+  private onceRestart = false;
   private exprTarget = new Map<string, number>();
   private exprCurrent = new Map<string, number>();
   private time = 0;
@@ -94,9 +96,7 @@ export class Avatar {
     this.vrm = vrm;
     this.root.add(vrm.scene);
     this.mixer = new THREE.AnimationMixer(vrm.scene);
-    this.mixer.addEventListener('finished', (e) => {
-      if (e.action === this.emoteAction) this.endEmote();
-    });
+    this.mixer.addEventListener('finished', (e) => this.onceFinished(e.action));
     this.indexMeshes();
     this.indexMaterials();
     const sbm = vrm.springBoneManager;
@@ -199,15 +199,26 @@ export class Avatar {
 
   // ------------------------------------------------------------ animation
 
+  // Playback priority: a play-once emote > the most recent held loop > the base
+  // loop. Lower-priority requests made while a once-emote plays wait for it to
+  // finish instead of interrupting it.
+
   setClip(id: string, clip: THREE.AnimationClip) {
     this.clips.set(id, clip);
-    if (this.baseId === id) this.setBase(id);
+    if (this.baseId === id || this.heldLoops.includes(id)) {
+      // Clip was reloaded (e.g. "in place" toggled): force a restart.
+      if (this.playing && this.playing.getClip() !== clip) this.playing = null;
+      this.refresh(0.2);
+    }
   }
 
   removeClip(id: string) {
     const clip = this.clips.get(id);
     if (!clip) return;
-    if (this.baseId === id) this.setBase(null);
+    if (this.baseId === id) this.baseId = null;
+    this.heldLoops = this.heldLoops.filter((h) => h !== id);
+    if (this.onceId === id) this.onceId = null;
+    this.refresh(0.2);
     this.mixer.uncacheClip(clip);
     this.clips.delete(id);
   }
@@ -222,54 +233,68 @@ export class Avatar {
 
   setBase(id: string | null, fade = 0.35) {
     this.baseId = id;
-    const clip = id ? this.clips.get(id) : undefined;
-    const next = clip ? this.mixer.clipAction(clip) : null;
-    if (next === this.baseAction && next?.isRunning()) return;
-    const prev = this.baseAction;
-    this.baseAction = next;
-    if (this.emoteAction) return; // the emote fades into the new base when done
-    if (next) {
-      next.reset().setLoop(THREE.LoopRepeat, Infinity).setEffectiveWeight(1).play();
-      if (prev && prev !== next) prev.crossFadeTo(next, fade, false);
-      else next.fadeIn(fade);
+    this.refresh(fade);
+  }
+
+  /**
+   * Play an animation over the base. loop=false plays it once (highest
+   * priority, never interrupted by loops); loop=true repeats it until
+   * stopEmote() is called (e.g. while a button is held).
+   */
+  playEmote(id: string, loop = false) {
+    if (!this.clips.has(id)) return;
+    if (loop) {
+      this.heldLoops = this.heldLoops.filter((h) => h !== id);
+      this.heldLoops.push(id);
+      this.refresh(0.25);
     } else {
-      prev?.fadeOut(fade);
+      this.onceId = id;
+      this.onceRestart = true;
+      this.refresh(0.25);
     }
   }
 
-  /** Play an animation over the base. With loop=true it repeats until stopEmote(). */
-  playEmote(id: string, loop = false) {
-    const clip = this.clips.get(id);
-    if (!clip) return;
-    const action = this.mixer.clipAction(clip);
-    if (action === this.baseAction) return;
-    if (loop && action === this.emoteAction && action.isRunning()) return; // already looping
-    const from = this.emoteAction ?? this.baseAction;
-    action.reset();
-    if (loop) action.setLoop(THREE.LoopRepeat, Infinity);
-    else action.setLoop(THREE.LoopOnce, 1);
-    action.clampWhenFinished = true;
-    action.setEffectiveWeight(1).play();
-    if (from && from !== action) from.crossFadeTo(action, 0.25, false);
-    this.emoteAction = action;
-  }
-
-  /** Stop a (looping) emote and blend back to the base animation. */
+  /** Stop a looping emote; playback falls back to the next-highest request. */
   stopEmote(id: string) {
-    const clip = this.clips.get(id);
-    if (clip && this.emoteAction === this.mixer.existingAction(clip)) this.endEmote();
+    if (!this.heldLoops.includes(id)) return;
+    this.heldLoops = this.heldLoops.filter((h) => h !== id);
+    this.refresh(0.3);
   }
 
-  private endEmote() {
-    const emote = this.emoteAction;
-    this.emoteAction = null;
-    if (!emote) return;
-    const base = this.baseAction;
-    if (base) {
-      base.reset().setLoop(THREE.LoopRepeat, Infinity).setEffectiveWeight(1).play();
-      emote.crossFadeTo(base, 0.35, false);
+  private onceFinished(action: THREE.AnimationAction) {
+    if (action !== this.playing || !this.onceId) return;
+    this.onceId = null;
+    this.refresh(0.35);
+  }
+
+  private refresh(fade: number) {
+    let wantId: string | null = null;
+    let loop = true;
+    if (this.onceId && this.clips.has(this.onceId)) {
+      wantId = this.onceId;
+      loop = false;
     } else {
-      emote.fadeOut(0.35);
+      const held = [...this.heldLoops].reverse().find((h) => this.clips.has(h));
+      wantId = held ?? (this.baseId && this.clips.has(this.baseId) ? this.baseId : null);
+    }
+    const want = wantId ? this.mixer.clipAction(this.clips.get(wantId)!) : null;
+    const restart = !loop && this.onceRestart;
+    this.onceRestart = false;
+    const prev = this.playing;
+    if (want === prev && !restart && (want?.isRunning() ?? true)) {
+      if (want) want.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+      return;
+    }
+    this.playing = want;
+    if (want) {
+      want.reset();
+      want.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+      want.clampWhenFinished = !loop;
+      want.setEffectiveWeight(1).play();
+      if (prev && prev !== want) prev.crossFadeTo(want, fade, false);
+      else if (!prev) want.fadeIn(fade);
+    } else {
+      prev?.fadeOut(fade);
     }
   }
 
