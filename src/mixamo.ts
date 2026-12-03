@@ -1,10 +1,11 @@
 // Retargets Mixamo FBX animations (and loads .vrma) onto a VRM humanoid.
-// Based on the approach used in the official three-vrm examples.
+// Works with Mixamo's own skeleton and with VRoid skeletons (J_Bip_*) that
+// were uploaded to Mixamo.
 
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import { VRMHumanBoneParentMap, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
 
 const rigMap: Record<string, VRMHumanBoneName> = {
@@ -62,9 +63,47 @@ const rigMap: Record<string, VRMHumanBoneName> = {
   mixamorigRightToeBase: 'rightToes',
 };
 
-/** Mixamo exports sometimes prefix bones ("mixamorig1:Hips", "mixamorig:Hips"). */
-function canonical(name: string): string {
-  return name.replace(/^mixamorig\d*:?/, 'mixamorig');
+const VROID_CENTER: Record<string, VRMHumanBoneName> = {
+  Hips: 'hips', Spine: 'spine', Chest: 'chest', UpperChest: 'upperChest', Neck: 'neck', Head: 'head',
+};
+// VRoid side-bone suffix -> VRM bone name without the left/right prefix
+const VROID_SIDE: Record<string, string> = {
+  Shoulder: 'Shoulder', UpperArm: 'UpperArm', LowerArm: 'LowerArm', Hand: 'Hand',
+  UpperLeg: 'UpperLeg', LowerLeg: 'LowerLeg', Foot: 'Foot', ToeBase: 'Toes',
+  Thumb1: 'ThumbMetacarpal', Thumb2: 'ThumbProximal', Thumb3: 'ThumbDistal',
+  Index1: 'IndexProximal', Index2: 'IndexIntermediate', Index3: 'IndexDistal',
+  Middle1: 'MiddleProximal', Middle2: 'MiddleIntermediate', Middle3: 'MiddleDistal',
+  Ring1: 'RingProximal', Ring2: 'RingIntermediate', Ring3: 'RingDistal',
+  Little1: 'LittleProximal', Little2: 'LittleIntermediate', Little3: 'LittleDistal',
+};
+
+/** Strip FBX namespaces ("mixamorig1:Hips", "Armature|Hips", "rig:J_Bip_C_Hips"). */
+function stripNamespace(name: string): string {
+  if (/^mixamorig\d*:?/.test(name)) return name.replace(/^mixamorig\d*:?/, 'mixamorig');
+  return name.replace(/^.*[:|]/, '');
+}
+
+/**
+ * Works out which VRM humanoid bone a source skeleton node drives. Supports
+ * Mixamo's own rig, VRoid's J_Bip_* rig (what you get when a VRoid model is
+ * uploaded to Mixamo) and, as a fallback, the loaded model's own bone names.
+ */
+function boneMapper(vrm: VRM) {
+  const own = new Map<string, VRMHumanBoneName>();
+  for (const [bone, node] of Object.entries(vrm.humanoid.humanBones)) {
+    if (node?.node?.name) own.set(stripNamespace(node.node.name).toLowerCase(), bone as VRMHumanBoneName);
+  }
+  return (rawName: string): VRMHumanBoneName | null => {
+    const name = stripNamespace(rawName);
+    if (rigMap[name]) return rigMap[name];
+    const m = /^J_Bip_([CLR])_(\w+)$/.exec(name);
+    if (m) {
+      if (m[1] === 'C') return VROID_CENTER[m[2]] ?? null;
+      const part = VROID_SIDE[m[2]];
+      if (part) return ((m[1] === 'L' ? 'left' : 'right') + part) as VRMHumanBoneName;
+    }
+    return own.get(name.toLowerCase()) ?? null;
+  };
 }
 
 export async function loadAnimationClip(
@@ -88,60 +127,107 @@ export async function loadAnimationClip(
   const src = asset.animations.find((a) => a.name === 'mixamo.com') ?? asset.animations[0];
   if (!src) throw new Error('No animation found in FBX');
 
-  const nodes = new Map<string, THREE.Object3D>();
-  // Some exports contain duplicate node names; the first (outermost) one is the
-  // one the animation tracks bind to.
+  // Map source nodes to VRM bones. Some exports contain duplicate node names;
+  // the first (outermost) one is the one animation tracks bind to.
+  const mapBone = boneMapper(vrm);
+  const sourceFor = new Map<VRMHumanBoneName, THREE.Object3D>();
   asset.traverse((o) => {
-    const n = canonical(o.name);
-    if (!nodes.has(n)) nodes.set(n, o);
+    const bone = mapBone(o.name);
+    if (bone && !sourceFor.has(bone)) sourceFor.set(bone, o);
   });
-  const hipsNode = nodes.get('mixamorigHips');
-  if (!hipsNode) throw new Error('Not a Mixamo rig (mixamorigHips not found)');
+  const hipsNode = sourceFor.get('hips');
+  if (!hipsNode) {
+    const names: string[] = [];
+    asset.traverse((o) => (o as THREE.Bone).isBone && names.length < 6 && names.push(o.name));
+    throw new Error(`Could not find a hips bone in this rig (bones: ${names.join(', ') || 'none'})`);
+  }
 
+  // The VRM bones we will animate, each with the nearest existing ancestor bone.
+  const targets: { bone: VRMHumanBoneName; node: THREE.Object3D; parent: VRMHumanBoneName | null }[] = [];
+  for (const bone of Object.keys(VRMHumanBoneParentMap) as VRMHumanBoneName[]) {
+    const node = vrm.humanoid.getNormalizedBoneNode(bone);
+    if (!node) continue;
+    let parent = VRMHumanBoneParentMap[bone];
+    while (parent && !vrm.humanoid.getNormalizedBoneNode(parent)) parent = VRMHumanBoneParentMap[parent];
+    targets.push({ bone, node, parent });
+  }
+  // Parents first so world deltas can be inherited by unmapped bones.
+  const depth = (b: VRMHumanBoneName | null): number => (b ? 1 + depth(VRMHumanBoneParentMap[b]) : 0);
+  targets.sort((a, b) => depth(a.bone) - depth(b.bone));
+
+  // Rest pose (the skeleton as loaded, before the clip is applied).
   asset.updateMatrixWorld(true);
-  const hipsTrack = src.tracks.find((t) => canonical(t.name) === 'mixamorigHips.position');
-  const motionHipsHeight = Math.abs(hipsNode.position.y) > 1e-3 ? hipsNode.position.y : (hipsTrack?.values[1] ?? 1);
+  const restInv = new Map<VRMHumanBoneName, THREE.Quaternion>();
+  for (const [bone, node] of sourceFor) restInv.set(bone, node.getWorldQuaternion(new THREE.Quaternion()).invert());
+  const restHips = hipsNode.getWorldPosition(new THREE.Vector3());
   const vrmHipsHeight = vrm.humanoid.normalizedRestPose.hips?.position?.[1] ?? 1;
-  const hipsScale = vrmHipsHeight / motionHipsHeight;
+  const hipsScale = vrmHipsHeight / (Math.abs(restHips.y) > 1e-3 ? restHips.y : 1);
   const isV0 = vrm.meta?.metaVersion === '0';
 
-  const restRotInv = new THREE.Quaternion();
-  const parentRestWorld = new THREE.Quaternion();
+  // Sample the source animation at every keyframe time (capped at 60 fps) and
+  // convert world-space rotation deltas into VRM normalized-bone rotations.
+  // Sampling (rather than copying tracks) correctly handles extra bones such as
+  // an animated "Root" above the hips, and rigs whose hierarchy differs.
+  const timeSet = new Set<number>();
+  for (const t of src.tracks) for (const x of t.times) timeSet.add(Math.round(x * 60) / 60);
+  const times = [...timeSet].filter((t) => t <= src.duration + 1e-4).sort((a, b) => a - b);
+  if (!times.length) times.push(0);
+
+  const mixer = new THREE.AnimationMixer(asset);
+  const action = mixer.clipAction(src);
+  action.play();
+
+  const quatValues = new Map<VRMHumanBoneName, Float32Array>();
+  for (const t of targets) quatValues.set(t.bone, new Float32Array(times.length * 4));
+  const hipsPos = new Float32Array(times.length * 3);
+  const worldDelta = new Map<VRMHumanBoneName, THREE.Quaternion>();
   const q = new THREE.Quaternion();
-  const tracks: THREE.KeyframeTrack[] = [];
+  const p = new THREE.Vector3();
 
-  for (const track of src.tracks) {
-    const dot = track.name.lastIndexOf('.');
-    const rigName = canonical(track.name.slice(0, dot));
-    const prop = track.name.slice(dot + 1);
-    const boneName = rigMap[rigName];
-    const vrmNode = boneName ? vrm.humanoid.getNormalizedBoneNode(boneName) : null;
-    const rigNode = nodes.get(rigName);
-    if (!vrmNode || !rigNode) continue;
-
-    rigNode.getWorldQuaternion(restRotInv).invert();
-    rigNode.parent!.getWorldQuaternion(parentRestWorld);
-
-    if (track instanceof THREE.QuaternionKeyframeTrack) {
-      const v = track.values.slice();
-      for (let i = 0; i < v.length; i += 4) {
-        q.fromArray(v, i).premultiply(parentRestWorld).multiply(restRotInv).toArray(v, i);
+  times.forEach((time, i) => {
+    mixer.setTime(time);
+    asset.updateMatrixWorld(true);
+    worldDelta.clear();
+    for (const t of targets) {
+      const srcNode = sourceFor.get(t.bone);
+      const parentDelta = t.parent ? worldDelta.get(t.parent)! : new THREE.Quaternion();
+      const delta = srcNode
+        ? srcNode.getWorldQuaternion(new THREE.Quaternion()).multiply(restInv.get(t.bone)!)
+        : parentDelta.clone();
+      worldDelta.set(t.bone, delta);
+      q.copy(parentDelta).invert().multiply(delta);
+      if (isV0) {
+        q.x = -q.x;
+        q.z = -q.z;
       }
-      if (isV0) for (let i = 0; i < v.length; i += 2) v[i] = -v[i];
-      tracks.push(new THREE.QuaternionKeyframeTrack(`${vrmNode.name}.${prop}`, track.times, v));
-    } else if (track instanceof THREE.VectorKeyframeTrack && prop === 'position' && boneName === 'hips') {
-      const v = track.values.map((x, i) => (isV0 && i % 3 !== 1 ? -x : x) * hipsScale);
-      if (inPlace) {
-        // Keep the hips over the avatar's origin so walks/dances stay in place.
-        for (let i = 0; i < v.length; i += 3) {
-          v[i] = 0;
-          v[i + 2] = 0;
-        }
-      }
-      tracks.push(new THREE.VectorKeyframeTrack(`${vrmNode.name}.${prop}`, track.times, v));
+      q.toArray(quatValues.get(t.bone)!, i * 4);
     }
+    hipsNode.getWorldPosition(p).multiplyScalar(hipsScale);
+    if (isV0) {
+      p.x = -p.x;
+      p.z = -p.z;
+    }
+    if (inPlace) {
+      // Keep the hips over the avatar's origin so walks/dances stay in place.
+      p.x = 0;
+      p.z = 0;
+    }
+    p.toArray(hipsPos, i * 3);
+  });
+  mixer.stopAllAction();
+
+  const timeArr = Float32Array.from(times);
+  const tracks: THREE.KeyframeTrack[] = [];
+  for (const t of targets) {
+    // Skip bones that never move (unmapped leaves) to keep the clip small.
+    const v = quatValues.get(t.bone)!;
+    let moves = false;
+    for (let i = 0; i < v.length && !moves; i += 4) moves = Math.abs(v[i + 3]) < 0.99999;
+    if (!moves && !sourceFor.has(t.bone)) continue;
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${t.node.name}.quaternion`, timeArr, v));
   }
-  if (!tracks.length) throw new Error('No Mixamo bones matched this model');
+  const hipsTarget = vrm.humanoid.getNormalizedBoneNode('hips')!;
+  tracks.push(new THREE.VectorKeyframeTrack(`${hipsTarget.name}.position`, timeArr, hipsPos));
   return new THREE.AnimationClip(fileName, src.duration, tracks);
 }
 

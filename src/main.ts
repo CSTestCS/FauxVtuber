@@ -7,7 +7,7 @@ import { Prop, PROP_EXTENSIONS } from './props';
 import { LipSync, VISEMES } from './lipsync';
 import { GamepadInput } from './gamepad';
 import { loadAnimationClip } from './mixamo';
-import { windowApi, isTauri } from './platform';
+import { windowApi, isTauri, cursor, pollCursor } from './platform';
 import {
   loadSettings, saveSettings, uid, putFile, getFile, deleteFile, defaultLighting,
   type Binding, type ActionType, type MaterialOverride, type PropMeta,
@@ -52,6 +52,9 @@ function applyAvatarOptions() {
   if (!avatar) return;
   avatar.autoBlink = S.view.autoBlink;
   avatar.idleMotion = S.view.idleMotion;
+  avatar.eyesFollow = S.view.eyesFollow;
+  avatar.headFollow = S.view.headFollow;
+  avatar.headAmount = S.view.headAmount;
 }
 
 async function loadModel(id: string) {
@@ -483,7 +486,24 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
       ),
       section(
         'Behaviour',
-        check('Eyes follow camera', S.view.lookAtCamera, (v) => ((S.view.lookAtCamera = v), save())),
+      ),
+      section(
+        'Gaze',
+        select('Look at', [
+          { value: 'camera', label: 'Camera (viewer)' },
+          { value: 'mouse', label: 'Mouse cursor' },
+          { value: 'fixed', label: 'Fixed direction' },
+          { value: 'forward', label: 'Straight ahead' },
+        ], S.view.gazeMode, (v) => ((S.view.gazeMode = v as any), applyAvatarOptions(), save(), renderTab())),
+        S.view.gazeMode === 'fixed' && slider('Left / right', S.view.gazeYaw, -60, 60, 1, (v) => ((S.view.gazeYaw = v), save())),
+        S.view.gazeMode === 'fixed' && slider('Up / down', S.view.gazePitch, -40, 40, 1, (v) => ((S.view.gazePitch = v), save())),
+        S.view.gazeMode !== 'forward' && check('Eyes follow', S.view.eyesFollow, (v) => ((S.view.eyesFollow = v), applyAvatarOptions(), save())),
+        S.view.gazeMode !== 'forward' && check('Head follows', S.view.headFollow, (v) => ((S.view.headFollow = v), applyAvatarOptions(), save())),
+        S.view.gazeMode !== 'forward' && S.view.headFollow && slider('Head amount', S.view.headAmount, 0, 1, 0.05, (v) => ((S.view.headAmount = v), applyAvatarOptions(), save())),
+        S.view.gazeMode === 'mouse' && h('p', { class: 'hint' }, 'Tracks the mouse anywhere on your screen, even while another window is focused.'),
+      ),
+      section(
+        'Behaviour',
         check('Auto blink', S.view.autoBlink, (v) => ((S.view.autoBlink = v), applyAvatarOptions(), save())),
         check('Idle breathing / sway (when no animation)', S.view.idleMotion, (v) => ((S.view.idleMotion = v), applyAvatarOptions(), save())),
       ),
@@ -648,10 +668,45 @@ const TAB_RENDERERS: Record<Tab, () => Node[]> = {
         slider('Noise gate (dB)', L.threshold, -90, -10, 1, (v) => ((L.threshold = v), save())),
         slider('Range (dB)', L.range, 6, 60, 1, (v) => ((L.range = v), save())),
         slider('Gain', L.gain, 0.2, 4, 0.05, (v) => ((L.gain = v), save())),
-        slider('Smoothing', L.smoothing, 0, 0.9, 0.05, (v) => ((L.smoothing = v), save())),
+        slider('Mouth release', L.smoothing, 0, 1, 0.05, (v) => ((L.smoothing = v), save())),
         check('Detect vowel shapes (A I U E O)', L.vowels, (v) => ((L.vowels = v), save())),
+        check('Browser noise suppression', L.noiseSuppression, async (v) => {
+          L.noiseSuppression = v;
+          save();
+          if (L.enabled) await startMic();
+        }, 'Can make held sounds pump or warble; only enable for very noisy rooms'),
         row('Visemes', vis),
-        h('p', { class: 'hint' }, 'Raise the noise gate until the meter stays below the white line while you are silent. Uses the VRM\'s built-in aa / ih / ou / ee / oh mouth shapes.'),
+        row('Detected', (liveEls.vowel = h('span', { class: 'mono' }, '—'))),
+        h('p', { class: 'hint' }, 'Raise the noise gate until the meter stays below the white line while you are silent. "Mouth release" sets how quickly the mouth closes after a sound ends.'),
+      ),
+      section(
+        'Calibrate to your voice',
+        h('p', { class: 'hint' }, 'Optional but recommended. Click a vowel, then hold that sound (like "aaah") steadily for 1.5 seconds. Lip sync must be enabled.'),
+        h('div', { class: 'chips' },
+          ...VISEMES.map((v) => {
+            const done = L.calibration?.[v];
+            const label = { aa: 'A (aa)', ih: 'I (ee)', ou: 'U (oo)', ee: 'E (eh)', oh: 'O (oh)' }[v];
+            const b = h('button', { class: done ? 'chip on' : 'chip', title: done ? `F1 ${Math.round(done[0])} Hz, F2 ${Math.round(done[1])} Hz` : 'Not calibrated' }, label);
+            b.addEventListener('click', async () => {
+              if (!lipsync.running) return toast('Enable lip sync first', true);
+              b.textContent = 'Hold…';
+              b.classList.add('on');
+              const f = await lipsync.calibrate(v);
+              if (f) {
+                (L.calibration ??= {})[v] = f;
+                save();
+                toast(`Calibrated ${label}: F1 ${Math.round(f[0])} Hz, F2 ${Math.round(f[1])} Hz`);
+              } else toast('No clear voice detected — try again a little louder', true);
+              renderTab();
+            });
+            return b;
+          }),
+          button('Reset', () => {
+            delete L.calibration;
+            save();
+            renderTab();
+          }, 'chip'),
+        ),
       ),
     ];
   },
@@ -1054,6 +1109,35 @@ windowApi.onHotkey((name) => {
   if (name === 'toggle-click-through') setClickThrough(!clickThrough);
 });
 
+// ===================================================================== gaze
+
+const _ray = new THREE.Raycaster();
+const _plane = new THREE.Plane();
+function computeGaze(a: Avatar): THREE.Vector3 | null {
+  const v = S.view;
+  const headNode = a.vrm.humanoid.getNormalizedBoneNode('head');
+  if (v.gazeMode === 'forward' || !headNode) return null;
+  const head = headNode.getWorldPosition(new THREE.Vector3());
+  const cam = stage.camera;
+  if (v.gazeMode === 'camera') return cam.position.clone();
+  if (v.gazeMode === 'fixed') {
+    const yaw = THREE.MathUtils.degToRad(v.gazeYaw);
+    const pitch = THREE.MathUtils.degToRad(v.gazePitch);
+    const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    dir.applyQuaternion(a.root.getWorldQuaternion(new THREE.Quaternion()));
+    return head.addScaledVector(dir, 2);
+  }
+  // Mouse: project the cursor onto a plane through the head facing the camera,
+  // then pull the point toward the viewer so the avatar looks "out" at it.
+  const ndc = new THREE.Vector2((cursor.x / window.innerWidth) * 2 - 1, -(cursor.y / window.innerHeight) * 2 + 1);
+  _ray.setFromCamera(ndc, cam);
+  const toCam = cam.position.clone().sub(head).normalize();
+  _plane.setFromNormalAndCoplanarPoint(toCam, head);
+  const hit = _ray.ray.intersectPlane(_plane, new THREE.Vector3());
+  if (!hit) return cam.position.clone();
+  return hit.addScaledVector(toCam, 0.8 * a.root.scale.x);
+}
+
 // ===================================================================== main loop
 
 const timer = new THREE.Timer();
@@ -1061,10 +1145,12 @@ function frame(time?: number) {
   timer.update(time);
   const dt = Math.min(timer.getDelta(), 0.1);
   pads.poll();
+  if (S.view.gazeMode === 'mouse') pollCursor();
   lipsync.update(dt);
   if (avatar) {
     for (const v of VISEMES) avatar.visemes[v] = lipsync.weights[v];
-    avatar.update(dt, S.view.lookAtCamera ? stage.camera : null);
+    avatar.gazeTarget = computeGaze(avatar);
+    avatar.update(dt);
   }
   for (const p of props.values()) p.update(dt);
   stage.render();
@@ -1078,6 +1164,12 @@ function updateLive() {
     const pct = (db: number) => `${Math.max(0, Math.min(100, ((db + 90) / 90) * 100))}%`;
     (liveEls.meter.firstChild as HTMLElement).style.width = pct(lipsync.levelDb);
     (liveEls.meter.lastChild as HTMLElement).style.left = pct(S.lipsync.threshold);
+  }
+  if (liveEls.vowel) {
+    const f = lipsync.formants;
+    liveEls.vowel.textContent = lipsync.volume > 0.02 && lipsync.vowel
+      ? `${lipsync.vowel}${f ? `  (F1 ${Math.round(f[0])}, F2 ${Math.round(f[1])})` : ''}`
+      : '—';
   }
   if (liveEls.visemes) {
     for (const bar of liveEls.visemes.querySelectorAll<HTMLElement>('.bar')) {

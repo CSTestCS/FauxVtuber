@@ -75,6 +75,21 @@ export class Avatar {
   autoBlink = true;
   visemes: Record<Viseme, number> = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
 
+  /** Where the avatar is looking (world space), or null for straight ahead. */
+  gazeTarget: THREE.Vector3 | null = null;
+  eyesFollow = true;
+  headFollow = false;
+  headAmount = 0.6;
+  private gazeObj = new THREE.Object3D();
+  private headYaw = 0;
+  private headPitch = 0;
+  private headBase = new Map<THREE.Object3D, THREE.Quaternion>();
+
+  // Spring bone radii are stored in absolute units by three-vrm and do not
+  // follow the model's scale, so we rescale them whenever the avatar resizes.
+  private springScale = 1;
+  private springOrig = new Map<object, number>();
+
   private constructor(vrm: VRM) {
     this.vrm = vrm;
     this.root.add(vrm.scene);
@@ -84,6 +99,11 @@ export class Avatar {
     });
     this.indexMeshes();
     this.indexMaterials();
+    const sbm = vrm.springBoneManager;
+    if (sbm) {
+      for (const c of sbm.colliders) this.springOrig.set(c.shape, (c.shape as any).radius ?? 0);
+      for (const j of sbm.joints) this.springOrig.set(j.settings, j.settings.hitRadius);
+    }
     this.expressionNames = (vrm.expressionManager?.expressions ?? [])
       .map((e) => e.expressionName)
       .filter((n) => !EXPRESSION_BLOCKLIST.has(n));
@@ -272,10 +292,62 @@ export class Avatar {
 
   // ------------------------------------------------------------ per-frame
 
-  update(dt: number, lookTarget: THREE.Object3D | null) {
+  private syncSpringScale() {
+    const sbm = this.vrm.springBoneManager;
+    if (!sbm) return;
+    this.root.updateWorldMatrix(true, false);
+    const s = new THREE.Vector3().setFromMatrixScale(this.root.matrixWorld).x;
+    if (Math.abs(s - this.springScale) < 1e-4) return;
+    this.springScale = s;
+    for (const c of sbm.colliders) {
+      const orig = this.springOrig.get(c.shape);
+      if (orig != null) (c.shape as any).radius = orig * s;
+    }
+    for (const j of sbm.joints) {
+      const orig = this.springOrig.get(j.settings);
+      if (orig != null) j.settings.hitRadius = orig * s;
+    }
+  }
+
+  /** Turns neck and head toward the gaze target, layered on top of the animation. */
+  private applyHeadFollow(dt: number) {
+    const h = this.vrm.humanoid;
+    const neck = h.getNormalizedBoneNode('neck');
+    const head = h.getNormalizedBoneNode('head');
+    let yaw = 0;
+    let pitch = 0;
+    if (this.headFollow && this.gazeTarget && head) {
+      const local = this.root.worldToLocal(this.gazeTarget.clone());
+      const headPos = this.root.worldToLocal(head.getWorldPosition(new THREE.Vector3()));
+      const d = local.sub(headPos);
+      const lim = THREE.MathUtils.degToRad;
+      yaw = THREE.MathUtils.clamp(Math.atan2(d.x, d.z), -lim(55), lim(55)) * this.headAmount;
+      pitch = THREE.MathUtils.clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), -lim(30), lim(30)) * this.headAmount;
+      if (d.z < 0) yaw = 0; // target behind the avatar
+    }
+    const k = 1 - Math.exp(-8 * dt);
+    this.headYaw += (yaw - this.headYaw) * k;
+    this.headPitch += (pitch - this.headPitch) * k;
+    const flip = this.vrm.meta?.metaVersion === '0' ? -1 : 1;
+    const e = new THREE.Euler();
+    const q = new THREE.Quaternion();
+    for (const [node, share] of [[neck, 0.4], [head, 0.6]] as const) {
+      if (!node) continue;
+      this.headBase.set(node, node.quaternion.clone());
+      e.set(-this.headPitch * share * flip, this.headYaw * share, 0, 'YXZ');
+      node.quaternion.multiply(q.setFromEuler(e));
+    }
+  }
+
+  update(dt: number) {
     this.time += dt;
     const vrm = this.vrm;
     const h = vrm.humanoid;
+    this.syncSpringScale();
+
+    // Undo last frame's head-follow offset in case the clip doesn't key these bones.
+    for (const [node, q] of this.headBase) node.quaternion.copy(q);
+    this.headBase.clear();
 
     // Without a clip playing the normalized pose would stay in T-pose, so
     // reset and lay a simple procedural idle on top.
@@ -285,6 +357,7 @@ export class Avatar {
       this.proceduralIdle();
     }
     this.mixer.update(dt);
+    this.applyHeadFollow(dt);
 
     // Expressions (smoothed)
     const em = vrm.expressionManager;
@@ -307,8 +380,11 @@ export class Avatar {
     }
 
     if (vrm.lookAt) {
-      vrm.lookAt.target = lookTarget ?? undefined;
-      if (!lookTarget) {
+      if (this.eyesFollow && this.gazeTarget) {
+        this.gazeObj.position.copy(this.gazeTarget);
+        vrm.lookAt.target = this.gazeObj;
+      } else {
+        vrm.lookAt.target = undefined;
         vrm.lookAt.yaw = 0;
         vrm.lookAt.pitch = 0;
       }

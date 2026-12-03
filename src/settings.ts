@@ -86,6 +86,8 @@ export interface LipSyncSettings {
   gain: number;
   smoothing: number; // 0..1
   vowels: boolean; // detect vowel shapes (otherwise only "aa")
+  noiseSuppression: boolean;
+  calibration?: Partial<Record<'aa' | 'ih' | 'ou' | 'ee' | 'oh', [number, number]>>;
 }
 
 export interface ViewSettings {
@@ -95,7 +97,13 @@ export interface ViewSettings {
   fov: number;
   camHeight: number;
   camDistance: number;
-  lookAtCamera: boolean;
+  lookAtCamera: boolean; // legacy
+  gazeMode: 'camera' | 'mouse' | 'fixed' | 'forward';
+  gazeYaw: number; // degrees, used by 'fixed'
+  gazePitch: number;
+  eyesFollow: boolean;
+  headFollow: boolean;
+  headAmount: number; // 0..1
   autoBlink: boolean;
   idleMotion: boolean;
   showGuides: boolean;
@@ -144,8 +152,9 @@ const defaults = (): Settings => ({
     threshold: -50,
     range: 28,
     gain: 1,
-    smoothing: 0.5,
+    smoothing: 0.3,
     vowels: true,
+    noiseSuppression: false,
   },
   view: {
     background: 'transparent',
@@ -155,6 +164,12 @@ const defaults = (): Settings => ({
     camHeight: 1.0,
     camDistance: 4.2,
     lookAtCamera: true,
+    gazeMode: 'camera',
+    gazeYaw: 0,
+    gazePitch: 0,
+    eyesFollow: true,
+    headFollow: false,
+    headAmount: 0.6,
     autoBlink: true,
     idleMotion: true,
     showGuides: true,

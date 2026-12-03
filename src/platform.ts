@@ -38,3 +38,41 @@ export const windowApi = {
     await listen<string>('hotkey', (e) => fn(e.payload));
   },
 };
+
+// ------------------------------------------------------------ global cursor
+
+/** Last known cursor position in CSS pixels relative to the window's client area.
+ * In the desktop app this tracks the mouse anywhere on screen (even when the
+ * window is unfocused or click-through); in a browser only over the page. */
+export const cursor = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+let polling = false;
+let lastOrigin = 0;
+let origin = { x: 0, y: 0, scale: 1 };
+
+window.addEventListener('pointermove', (e) => {
+  if (!isTauri()) {
+    cursor.x = e.clientX;
+    cursor.y = e.clientY;
+  }
+});
+
+/** Call every frame; issues at most one native query at a time. */
+export function pollCursor() {
+  if (!isTauri() || polling) return;
+  polling = true;
+  (async () => {
+    const mod = await import('@tauri-apps/api/window');
+    const now = performance.now();
+    if (now - lastOrigin > 500) {
+      const w = mod.getCurrentWindow();
+      const [pos, scale] = await Promise.all([w.innerPosition(), w.scaleFactor()]);
+      origin = { x: pos.x, y: pos.y, scale };
+      lastOrigin = now;
+    }
+    const c = await mod.cursorPosition();
+    cursor.x = (c.x - origin.x) / origin.scale;
+    cursor.y = (c.y - origin.y) / origin.scale;
+  })()
+    .catch(() => {})
+    .finally(() => (polling = false));
+}

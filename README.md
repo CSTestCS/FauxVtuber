@@ -15,22 +15,27 @@ A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). I
 - **Move, rotate and resize** the avatar with the mouse or sliders.
 - **Toggle clothing items**: VRoid splits tops, bottoms, shoes, accessories, hair and so on into
   separate parts, and each one can be shown or hidden.
-- **Microphone lip sync** drives the model's built-in `aa / ih / ou / ee / oh` visemes. Vowels are
-  picked from the input's formants and the mouth opens with loudness. There are settings for noise
-  gate, range, gain and smoothing.
+- **Microphone lip sync** drives the model's built-in `aa / ih / ou / ee / oh` visemes. LPC
+  formant tracking identifies the vowel, and hysteresis holds a sustained sound on one steady mouth
+  shape. Loudness, with a gated envelope, sets how far the mouth opens. You can optionally
+  calibrate each vowel to your own voice.
+- **Gaze**: the eyes and/or head can follow the camera, the mouse cursor (anywhere on screen, even
+  while the window is unfocused) or a fixed direction you set.
 - **Gamepad bindings that work in the background**. XInput is polled natively, so a controller
   still works while a game has focus. Buttons, triggers and stick directions can be bound to:
   - facial expressions (hold or toggle)
   - emotes (play an animation once, then return)
   - swapping the looping base animation
   - toggling clothing items or props
-- **Mixamo `.fbx` animations**, retargeted automatically. `.vrma` (VRM Animation) works too. The
+- **Mixamo `.fbx` animations**, retargeted automatically. This works with Mixamo's own rig and with
+  VRoid rigs (`J_Bip_*` bones) uploaded to Mixamo. `.vrma` (VRM Animation) works too. The
   "In place" option removes root motion.
 - **Props** in `.glb`, `.gltf`, `.fbx`, `.obj` or `.vrm`. A prop can sit freely in the scene or be
   attached to a bone, such as the right hand or the head.
 - **Materials**: base, shade, emissive, rim and outline for MToon materials, plus roughness and
   metalness for standard materials, on both the avatar and props.
 - **Lighting**: ambient, key and rim/back light, each with colour, intensity and direction.
+- Spring bones (hair, skirts) keep their collision sizes correct when the avatar is resized.
 - Procedural idle (breathing and sway), auto-blink and eyes that follow the camera.
 - Everything is saved between runs, including imported files (kept in the app's local storage).
 
