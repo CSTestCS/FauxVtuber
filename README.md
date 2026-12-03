@@ -4,6 +4,10 @@ A lightweight Windows VTuber overlay for VRoid models. One small `.exe` (~3.5 MB
 [Tauri](https://tauri.app) + [three.js](https://threejs.org) + [three-vrm](https://github.com/pixiv/three-vrm).
 It uses the WebView2 runtime that ships with Windows 10/11.
 
+## Download
+
+A prebuilt Windows x64 exe is at [`dist/FauxVtuber.exe`](dist/FauxVtuber.exe). It's a single file with nothing to install.
+
 ## Features
 
 - **VRoid / VRM models** (VRM 0.x and 1.0) rendered on a **transparent background**, or a solid

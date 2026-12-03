@@ -4,5 +4,5 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { target: 'es2022', outDir: 'dist', chunkSizeWarningLimit: 2000 },
+  build: { target: 'es2022', outDir: 'build', chunkSizeWarningLimit: 2000 },
 });
