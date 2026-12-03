@@ -1,0 +1,86 @@
+# FauxVtuber
+
+A lightweight Windows VTuber overlay for VRoid models. One small `.exe` (~3.5 MB), built with
+[Tauri](https://tauri.app) + [three.js](https://threejs.org) + [three-vrm](https://github.com/pixiv/three-vrm).
+It uses the WebView2 runtime that ships with Windows 10/11.
+
+## Features
+
+- **VRoid / VRM models** (VRM 0.x and 1.0) rendered on a **transparent background**, or a solid
+  chroma-key colour.
+- **Move, rotate and resize** the avatar with the mouse or sliders.
+- **Toggle clothing items**: VRoid splits tops, bottoms, shoes, accessories, hair and so on into
+  separate parts, and each one can be shown or hidden.
+- **Microphone lip sync** drives the model's built-in `aa / ih / ou / ee / oh` visemes. Vowels are
+  picked from the input's formants and the mouth opens with loudness. There are settings for noise
+  gate, range, gain and smoothing.
+- **Gamepad bindings that work in the background**. XInput is polled natively, so a controller
+  still works while a game has focus. Buttons, triggers and stick directions can be bound to:
+  - facial expressions (hold or toggle)
+  - emotes (play an animation once, then return)
+  - swapping the looping base animation
+  - toggling clothing items or props
+- **Mixamo `.fbx` animations**, retargeted automatically. `.vrma` (VRM Animation) works too. The
+  "In place" option removes root motion.
+- **Props** in `.glb`, `.gltf`, `.fbx`, `.obj` or `.vrm`. A prop can sit freely in the scene or be
+  attached to a bone, such as the right hand or the head.
+- **Materials**: base, shade, emissive, rim and outline for MToon materials, plus roughness and
+  metalness for standard materials, on both the avatar and props.
+- **Lighting**: ambient, key and rim/back light, each with colour, intensity and direction.
+- Procedural idle (breathing and sway), auto-blink and eyes that follow the camera.
+- Everything is saved between runs, including imported files (kept in the app's local storage).
+
+## Using it
+
+1. Run `fauxvtuber.exe`. Drag in a `.vrm` exported from VRoid Studio, or click **Import VRM…**.
+2. **Anim** tab: import Mixamo animations. On mixamo.com choose *FBX Binary*; *Without Skin* is
+   fine. Pick one as the looping base animation.
+3. **Gamepad** tab: click **+ Add binding**, press a controller button, then choose an action.
+4. **Mic** tab: enable lip sync and raise the noise gate until the meter stays under the white line
+   while you are silent.
+5. Press **F1** (or **Ctrl+Shift+F10** from anywhere) to hide the panel. Turn on **click-through**
+   in the Window tab so mouse clicks pass through the window to whatever is behind it.
+   **Ctrl+Shift+F9** turns click-through back off.
+
+### Mouse controls
+
+| Action | Effect |
+| --- | --- |
+| Left-drag | Move the selected target (avatar or a prop, chosen with "Mouse moves") |
+| Right-drag / Shift-drag | Rotate |
+| Wheel | Resize |
+| Ctrl + wheel | Move toward or away from the camera |
+
+### OBS
+
+Add a **Window Capture** or **Game Capture** of FauxVtuber with *Allow Transparency* enabled. If your
+capture method doesn't keep transparency, set **Window → Background → Solid colour** and add a
+*Chroma Key* filter.
+
+### Notes
+
+- Background gamepad input uses XInput, which covers Xbox controllers and anything that emulates one
+  (Steam Input, DS4Windows and so on). Other controllers only work while the window is focused.
+- Windows shows a permission prompt the first time the microphone is used.
+
+## Building
+
+Requirements: Node 20+ and Rust stable.
+
+```bash
+npm install
+npm run tauri dev        # run in development
+npm run tauri build      # on Windows: produces the .exe and an NSIS installer
+```
+
+Cross-compiling from Linux (needs `clang`, `lld` and `cargo install cargo-xwin`):
+
+```bash
+npm run build:win        # -> src-tauri/target/x86_64-pc-windows-msvc/release/fauxvtuber.exe
+```
+
+The frontend also runs in a normal browser (`npm run dev`, then open http://localhost:1420) for
+quick iteration. In the browser, the gamepad only works while the page is focused.
+
+GitHub Actions (`.github/workflows/build-windows.yml`) builds the Windows exe and installer on every
+push and uploads them as artifacts.

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FauxVtuber</title>
+  </head>
+  <body class="empty">
+    <canvas id="view"></canvas>
+    <div id="frame"></div>
+    <div id="welcome">
+      <h1>FauxVtuber</h1>
+      <p>Drop a VRoid <b>.vrm</b> file here, or use <b>Import VRM…</b> in the panel.</p>
+    </div>
+    <div id="drop-hint">Drop .vrm models, Mixamo .fbx / .vrma animations, or .glb / .fbx / .obj props</div>
+    <button id="reopen" title="Show controls (F1)">⚙</button>
+    <aside id="panel">
+      <header id="titlebar">
+        <span class="title">FauxVtuber</span>
+        <button id="btn-hide" title="Hide panel (F1)">◧</button>
+        <button id="btn-min" title="Minimise">—</button>
+        <button id="btn-max" title="Maximise / restore">☐</button>
+        <button id="btn-close" class="close" title="Close">✕</button>
+      </header>
+      <nav id="tabs"></nav>
+      <div id="target"></div>
+      <section id="tab-content"></section>
+      <footer>
+        <span>F1 hides this panel</span>
+        <div id="grip" title="Drag to resize window">◢</div>
+      </footer>
+    </aside>
+    <div id="toast"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
